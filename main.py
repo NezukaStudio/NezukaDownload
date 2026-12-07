@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-import argparse
 import os
 import re
 import shutil
 import sys
+import termios
+import tty
 
 import requests
 import yt_dlp
 
-VERSION = "3.1"
+VERSION = "3.3"
 TIKWM = "https://www.tikwm.com/api/"
 UA = {"User-Agent": "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36"}
 
@@ -22,8 +23,74 @@ def err(m): print(f"[!] {m}", file=sys.stderr)
 def num(x): return f"{int(x or 0):,}"
 
 
-def out_dir(custom=None):
-    d = custom or "/storage/emulated/0/Download"
+def get_key():
+    """Membaca input tombol terminal secara langsung (raw mode)."""
+    fd = sys.stdin.fileno()
+    old_settings = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        ch = sys.stdin.read(1)
+        if ch == "\x1b":
+            ch2 = sys.stdin.read(1)
+            if ch2 == "[":
+                ch3 = sys.stdin.read(1)
+                if ch3 == "A":
+                    return "UP"
+                elif ch3 == "B":
+                    return "DOWN"
+        elif ch in ("\r", "\n"):
+            return "ENTER"
+        elif ch in ("\x03", "q", "Q"):
+            return "CANCEL"
+        return ch
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+
+
+def arrow_select(options, prompt="Gunakan tombol UP / DOWN lalu tekan ENTER:"):
+    """Menampilkan pilihan menu yang dapat dinavigasi dengan panah Termux."""
+    if not options:
+        return None
+
+    selected = 0
+    total = len(options)
+
+    # Sembunyikan kursor
+    sys.stdout.write("\033[?25l")
+    sys.stdout.flush()
+
+    try:
+        while True:
+            print(f"\r\033[K{prompt}")
+            for idx, opt in enumerate(options):
+                if idx == selected:
+                    print(f"\r\033[K\033[1;32m ❯ {opt}\033[0m")
+                else:
+                    print(f"\r\033[K   {opt}")
+
+            key = get_key()
+            if key == "UP":
+                selected = (selected - 1) % total
+            elif key == "DOWN":
+                selected = (selected + 1) % total
+            elif key == "ENTER":
+                print()
+                return selected
+            elif key == "CANCEL":
+                print()
+                return None
+
+            # Kembalikan posisi kursor ke baris judul menu
+            sys.stdout.write(f"\033[{total + 1}A")
+            sys.stdout.flush()
+    finally:
+        # Munculkan kembali kursor
+        sys.stdout.write("\033[?25h")
+        sys.stdout.flush()
+
+
+def out_dir():
+    d = "/storage/emulated/0/Download"
     try:
         os.makedirs(d, exist_ok=True)
         if os.access(d, os.W_OK):
@@ -179,71 +246,68 @@ def search(keyword, mode, folder):
         err("No results")
         return
 
-    print()
-    for i, e in enumerate(items, 1):
-        title = (e.get("title") or "-")[:40]
-        ch = (e.get("uploader") or e.get("channel") or "-")[:18]
-        print(f"  [{i}] {title}  - {ch}")
-    print()
-    try:
-        c = input("  Pick a number (Enter = cancel): ").strip()
-    except (EOFError, KeyboardInterrupt):
-        print()
+    options = [
+        f"{(e.get('title') or '-')[:38]:<40} - {(e.get('uploader') or e.get('channel') or '-')[:18]}"
+        for e in items
+    ]
+
+    choice = arrow_select(options, "[?] Pilih video (UP/DOWN lalu ENTER, tekan Q untuk batal):")
+    if choice is None:
+        info("Pencarian dibatalkan.")
         return
-    if not c.isdigit() or not 1 <= int(c) <= len(items):
-        return
-    pick = items[int(c) - 1]
+
+    pick = items[choice]
     ytdlp_download(pick.get("url") or pick.get("webpage_url"), mode, folder)
 
 
+def run_download(url, mode, folder):
+    if not url.startswith("http"):
+        err(f"Bukan URL valid: {url}")
+        return False
+    if "tiktok.com" in url:
+        return tiktok(url, mode, folder)
+    return ytdlp_download(url, mode, folder)
+
+
 def main():
-    p = argparse.ArgumentParser(
-        prog="dwn",
-        description="Download videos/audio from TikTok, YouTube, Instagram, Facebook, X, and more.",
-        epilog=("examples:\n"
-                "  dwn <url>        download video (MP4)\n"
-                "  dwn -a <url>     download audio (MP3)\n"
-                "  dwn -c <url>     MP3 + square cover art\n"
-                "  dwn -s <query>   search YouTube"),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p.add_argument("target", nargs="*", help="URL or search query")
-    p.add_argument("-a", "--audio", action="store_true", help="download MP3")
-    p.add_argument("-c", "--cover", action="store_true", help="MP3 with square cover art")
-    p.add_argument("-s", "--search", action="store_true", help="search YouTube")
-    p.add_argument("-o", "--out", metavar="DIR", help="output folder")
-    p.add_argument("-v", "--version", action="version", version=f"dwn {VERSION}")
-    args = p.parse_args()
+    folder = out_dir()
+    menu_items = [
+        "Download Video (MP4)",
+        "Download Audio (MP3)",
+        "Download Audio + Cover Art (MP3)",
+        "Cari Video YouTube",
+        "Keluar"
+    ]
 
-    if not args.target:
-        p.print_help()
-        return 0
+    while True:
+        pilihan = arrow_select(menu_items, f"[*] MENU UTAMA v{VERSION} (Gunakan tombol ▲/▼ lalu ENTER):")
 
-    mode = "cover" if args.cover else "mp3" if args.audio else "mp4"
-    folder = out_dir(args.out)
+        if pilihan is None or pilihan == 4:
+            info("Program selesai.")
+            break
 
-    if args.search:
-        search(" ".join(args.target), mode, folder)
-        return 0
+        target_mode = ["mp4", "mp3", "cover"][pilihan] if pilihan < 3 else "mp4"
 
-    code = 0
-    for url in args.target:
-        if not url.startswith("http"):
-            err(f"Not a URL: {url}")
-            code = 1
-            continue
-        if "tiktok.com" in url:
-            good = tiktok(url, mode, folder)
-        else:
-            good = ytdlp_download(url, mode, folder)
-        if not good:
-            code = 1
-    return code
+        try:
+            if pilihan == 3:
+                query = input("\n[?] Masukkan judul / kata kunci pencarian: ").strip()
+                if query:
+                    search(query, target_mode, folder)
+            else:
+                link = input("\n[?] Masukkan URL: ").strip()
+                if link:
+                    run_download(link, target_mode, folder)
+        except (KeyboardInterrupt, EOFError):
+            print("\nDibatalkan.")
+
+        print()
+        input("[Tekan Enter untuk kembali ke menu...]")
+        print()
 
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        main()
     except KeyboardInterrupt:
         print("\nCancelled")
         sys.exit(130)
