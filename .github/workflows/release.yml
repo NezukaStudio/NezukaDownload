@@ -1,0 +1,59 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+          - arch: x86_64
+            runner: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build inside Termux container
+        run: |
+          mkdir -p out && chmod 777 out
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/out:/out" \
+            termux/termux-docker:${{ matrix.arch }} \
+            bash -c '
+              set -e
+              pkg update -y
+              pkg install -y python binutils clang make zlib libffi openssl
+              pip install yt-dlp requests certifi pyinstaller
+              cp /src/main.py ~/main.py
+              cd ~
+              pyinstaller --onefile --name dwn --collect-all yt_dlp --collect-all certifi main.py
+              cp dist/dwn /out/dwn-${{ matrix.arch }}
+            '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dwn-${{ matrix.arch }}
+          path: out/dwn-${{ matrix.arch }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
