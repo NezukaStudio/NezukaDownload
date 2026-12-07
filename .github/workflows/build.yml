@@ -25,13 +25,36 @@ jobs:
             -v "$PWD/out:/out" \
             termux/termux-docker:${{ matrix.arch }} \
             bash -c '
-              set -e
-              pkg update -y
+              set -ex
+
+              # 1. Update Termux fully
+              yes | pkg update -y || true
+              yes | pkg upgrade -y || true
+
+              # 2. Build tools
               pkg install -y python binutils clang make zlib libffi openssl
-              pip install yt-dlp requests certifi pyinstaller
+
+              # 3. PyInstaller needs ldd, stop early if missing
+              if ! command -v ldd >/dev/null 2>&1; then
+                echo "ERROR: ldd not found even after installing binutils"
+                ls "$PREFIX/bin" | grep -i ldd || true
+                exit 1
+              fi
+              echo "ldd found at: $(command -v ldd)"
+
+              # 4. Python deps (PyInstaller 6.20+ has Termux fixes)
+              pip install --no-cache-dir yt-dlp requests certifi "pyinstaller>=6.20"
+
+              # 5. Build
               cp /src/main.py ~/main.py
               cd ~
-              pyinstaller --onefile --name dwn --collect-all yt_dlp --collect-all certifi main.py
+              pyinstaller --onefile --name dwn \
+                --collect-all yt_dlp --collect-all certifi main.py
+
+              # 6. Smoke test before upload
+              ./dist/dwn --version
+              ./dist/dwn --help
+
               cp dist/dwn /out/dwn-${{ matrix.arch }}
             '
 
